@@ -1,45 +1,31 @@
 class Proverbe {
-  const Proverbe({
-    this.id,
+  final int? idProverbe;
+  final String texte;
+  final String langue;
+  final String signification;
+  int favori; // 0 ou 1
+
+  Proverbe({
+    this.idProverbe,
     required this.texte,
-    this.auteur = 'Anonyme',
-    this.categorie = 'Sagesse',
-    this.estFavori = false,
+    required this.langue,
+    required this.signification,
+    this.favori = 0,
   });
 
-  final int? id;
-  final String texte;
-  final String auteur;
-  final String categorie;
-  final bool estFavori;
+  Map<String, dynamic> toMap() => {
+        'id_proverbe': idProverbe,
+        'texte': texte,
+        'langue': langue,
+        'signification': signification,
+        'favori': favori,
+      };
 
-  Proverbe copyWith({
-    int? id,
-    String? texte,
-    String? auteur,
-    String? categorie,
-    bool? estFavori,
-  }) => Proverbe(
-    id: id ?? this.id,
-    texte: texte ?? this.texte,
-    auteur: auteur ?? this.auteur,
-    categorie: categorie ?? this.categorie,
-    estFavori: estFavori ?? this.estFavori,
-  );
-
-  Map<String, Object?> toMap() => {
-    'id': id,
-    'texte': texte,
-    'auteur': auteur,
-    'categorie': categorie,
-    'est_favori': estFavori ? 1 : 0,
-  };
-
-  factory Proverbe.fromMap(Map<String, Object?> map) => Proverbe(
-    id: map['id'] as int?,
-    texte: map['texte'] as String,
-    auteur: map['auteur'] as String? ?? 'Anonyme',
-    categorie: map['categorie'] as String? ?? 'Sagesse',
-    estFavori: (map['est_favori'] as int? ?? 0) == 1,
-  );
+  factory Proverbe.fromMap(Map<String, dynamic> map) => Proverbe(
+        idProverbe: map['id_proverbe'] as int?,
+        texte: map['texte'] as String,
+        langue: map['langue'] as String,
+        signification: map['signification'] as String,
+        favori: map['favori'] as int,
+      );
 }
