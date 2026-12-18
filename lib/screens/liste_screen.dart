@@ -2,7 +2,7 @@ import 'dart:math' show pi;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../data/proverbes_temp.dart';
+import '../database/database_helper.dart';
 import '../models/proverbe.dart';
 import '../widgets/motifs_africains.dart';
 import 'formulaire_screen.dart';
@@ -19,8 +19,17 @@ class _ListeScreenState extends State<ListeScreen> {
   static const _creme = Palette.creme;
   static const _gris = Palette.gris;
 
+  final _db = DatabaseHelper.instance;
   final _recherche = TextEditingController();
-  String _filtre = 'Tous'; // 'Tous', 'Favoris' ou le nom d'une langue
+  List<Proverbe> _tous = [];
+  bool _charge = false;
+  String _filtre = 'Tous'; // 'Tous', 'Favoris' ou une origine (Baoulé, Ghana...)
+
+  @override
+  void initState() {
+    super.initState();
+    _charger();
+  }
 
   @override
   void dispose() {
@@ -30,14 +39,23 @@ class _ListeScreenState extends State<ListeScreen> {
 
   // ---------- Données ----------
 
-  List<String> get _langues {
-    final l = proverbesTemp.map((p) => p.langue).toSet().toList()..sort();
+  Future<void> _charger() async {
+    final l = await _db.listerProverbes();
+    if (!mounted) return;
+    setState(() {
+      _tous = l;
+      _charge = true;
+    });
+  }
+
+  List<String> get _origines {
+    final l = _tous.map((p) => p.langue).toSet().toList()..sort();
     return l;
   }
 
   List<Proverbe> get _resultats {
     final q = _recherche.text.trim().toLowerCase();
-    return proverbesTemp.where((p) {
+    return _tous.where((p) {
       if (_filtre == 'Favoris' && p.favori != 1) return false;
       if (_filtre != 'Tous' && _filtre != 'Favoris' && p.langue != _filtre) {
         return false;
@@ -68,24 +86,23 @@ class _ListeScreenState extends State<ListeScreen> {
   }
 
   Future<void> _ajouter() async {
-    final r = await _ouvrir<Proverbe>(const FormulaireScreen());
-    if (r == null || !mounted) return;
-    setState(() => proverbesTemp.insert(0, r));
+    final ok = await _ouvrir<bool>(const FormulaireScreen());
+    if (ok != true || !mounted) return;
+    await _charger();
     _message('Proverbe ajouté');
   }
 
   Future<void> _modifier(Proverbe p) async {
-    final r = await _ouvrir<Proverbe>(FormulaireScreen(proverbe: p));
-    if (r == null || !mounted) return;
-    setState(() {
-      final i = proverbesTemp.indexOf(p);
-      if (i >= 0) proverbesTemp[i] = r;
-    });
+    final ok = await _ouvrir<bool>(FormulaireScreen(proverbe: p));
+    if (ok != true || !mounted) return;
+    await _charger();
     _message('Proverbe modifié');
   }
 
-  void _basculerFavori(Proverbe p) {
+  Future<void> _basculerFavori(Proverbe p) async {
     HapticFeedback.lightImpact();
+    await _db.basculerFavori(p.idProverbe!);
+    if (!mounted) return;
     setState(() => p.favori = p.favori == 1 ? 0 : 1);
   }
 
@@ -132,11 +149,13 @@ class _ListeScreenState extends State<ListeScreen> {
 
   Future<void> _supprimer(Proverbe p) async {
     if (!await _confirmerSuppression() || !mounted) return;
-    setState(() => proverbesTemp.remove(p));
+    await _db.supprimerProverbe(p.idProverbe!);
+    await _charger();
     _message('Proverbe supprimé');
   }
 
   void _message(String texte) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
@@ -153,10 +172,10 @@ class _ListeScreenState extends State<ListeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Si la langue filtrée n'existe plus (dernier proverbe supprimé)
+    // Si l'origine filtrée n'existe plus (dernier proverbe supprimé)
     if (_filtre != 'Tous' &&
         _filtre != 'Favoris' &&
-        !_langues.contains(_filtre)) {
+        !_origines.contains(_filtre)) {
       _filtre = 'Tous';
     }
     final resultats = _resultats;
@@ -186,7 +205,14 @@ class _ListeScreenState extends State<ListeScreen> {
                 _header(),
                 _filtres(),
                 Expanded(
-                  child: resultats.isEmpty ? _vide() : _liste(resultats),
+                  child: !_charge
+                      ? const Center(
+                          child: CircularProgressIndicator(
+                              color: Palette.terre, strokeWidth: 3),
+                        )
+                      : resultats.isEmpty
+                          ? _vide()
+                          : _liste(resultats),
                 ),
               ],
             ),
@@ -199,7 +225,6 @@ class _ListeScreenState extends State<ListeScreen> {
   // ====================== TITRE + RECHERCHE ======================
 
   Widget _header() {
-    final n = proverbesTemp.length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 4),
       child: Column(
@@ -220,7 +245,7 @@ class _ListeScreenState extends State<ListeScreen> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Text(
-                  '$n',
+                  '${_tous.length}',
                   style: const TextStyle(
                     fontFamily: 'ArchivoBlack',
                     fontSize: 17,
@@ -278,7 +303,7 @@ class _ListeScreenState extends State<ListeScreen> {
   // ====================== FILTRES (onglets en texte) ======================
 
   Widget _filtres() {
-    final items = ['Tous', 'Favoris', ..._langues];
+    final items = ['Tous', 'Favoris', ..._origines];
     return SizedBox(
       height: 50,
       child: ListView.separated(
@@ -331,8 +356,8 @@ class _ListeScreenState extends State<ListeScreen> {
       // Marge en bas pour que le bouton + ne cache pas le dernier proverbe
       padding: const EdgeInsets.fromLTRB(24, 6, 24, 110),
       itemCount: items.length,
-      separatorBuilder: (_, __) =>
-          Divider(height: 1, thickness: 1, color: _marron.withValues(alpha: 0.10)),
+      separatorBuilder: (_, __) => Divider(
+          height: 1, thickness: 1, color: _marron.withValues(alpha: 0.10)),
       itemBuilder: (_, i) => _ligne(items[i]),
     );
   }
@@ -375,19 +400,21 @@ class _ListeScreenState extends State<ListeScreen> {
 
   Widget _ligne(Proverbe p) {
     return Dismissible(
-      key: ObjectKey(p),
+      key: ValueKey(p.idProverbe),
       direction: DismissDirection.endToStart, // glisser vers la gauche
       confirmDismiss: (_) => _confirmerSuppression(),
       onDismissed: (_) {
-        setState(() => proverbesTemp.remove(p));
+        // On retire la ligne tout de suite, puis on supprime dans la base
+        setState(() => _tous.remove(p));
+        _db.supprimerProverbe(p.idProverbe!);
         _message('Proverbe supprimé');
       },
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 12),
         color: Palette.terre.withValues(alpha: 0.92),
-        child:
-            const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 26),
+        child: const Icon(Icons.delete_outline_rounded,
+            color: Colors.white, size: 26),
       ),
       child: Material(
         type: MaterialType.transparency,
@@ -454,7 +481,8 @@ class _ListeScreenState extends State<ListeScreen> {
 
   // ====================== FICHE DÉTAIL ======================
 
-  Widget _action(IconData icone, String label, Color couleur, VoidCallback onTap) {
+  Widget _action(
+      IconData icone, String label, Color couleur, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
@@ -569,15 +597,17 @@ class _ListeScreenState extends State<ListeScreen> {
                                       : Icons.favorite_border_rounded,
                                   'Favori',
                                   p.favori == 1 ? Palette.terre : _marron,
-                                  () {
+                                  () async {
                                     HapticFeedback.lightImpact();
+                                    await _db.basculerFavori(p.idProverbe!);
+                                    if (!ctx.mounted) return;
                                     setSheet(() =>
                                         p.favori = p.favori == 1 ? 0 : 1);
-                                    setState(() {}); // met la liste à jour
+                                    if (mounted) setState(() {});
                                   },
                                 ),
-                                _action(Icons.edit_outlined, 'Modifier', _marron,
-                                    () {
+                                _action(Icons.edit_outlined, 'Modifier',
+                                    _marron, () {
                                   Navigator.pop(ctx);
                                   _modifier(p);
                                 }),

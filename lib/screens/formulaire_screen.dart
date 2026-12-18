@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../data/proverbes_temp.dart';
+import '../database/database_helper.dart';
 import '../models/proverbe.dart';
 import '../widgets/motifs_africains.dart';
 
 /// Ajout (proverbe == null) ou modification d'un proverbe.
-/// Renvoie le Proverbe saisi via Navigator.pop.
+/// Enregistre dans la base, puis renvoie true via Navigator.pop.
 class FormulaireScreen extends StatefulWidget {
   final Proverbe? proverbe;
   const FormulaireScreen({super.key, this.proverbe});
@@ -19,10 +19,15 @@ class _FormulaireScreenState extends State<FormulaireScreen> {
   static const _creme = Palette.creme;
   static const _gris = Palette.gris;
 
+  final _db = DatabaseHelper.instance;
   final _cle = GlobalKey<FormState>();
   late final TextEditingController _texte;
   late final TextEditingController _langue;
   late final TextEditingController _sens;
+
+  List<String> _suggestions = ['Baoulé', 'Dioula', 'Bété', 'Sénoufo'];
+  String? _erreurDoublon;
+  bool _enCours = false;
 
   bool get _edition => widget.proverbe != null;
 
@@ -32,6 +37,7 @@ class _FormulaireScreenState extends State<FormulaireScreen> {
     _texte = TextEditingController(text: widget.proverbe?.texte ?? '');
     _langue = TextEditingController(text: widget.proverbe?.langue ?? '');
     _sens = TextEditingController(text: widget.proverbe?.signification ?? '');
+    _chargerSuggestions();
   }
 
   @override
@@ -42,33 +48,62 @@ class _FormulaireScreenState extends State<FormulaireScreen> {
     super.dispose();
   }
 
-  /// Langues proposées en un tap : les classiques + celles déjà utilisées
-  List<String> get _suggestions => <String>{
-        'Baoulé',
-        'Dioula',
-        'Bété',
-        'Sénoufo',
-        'Français',
-        ...proverbesTemp.map((p) => p.langue),
-      }.toList();
+  /// Origines proposées en un tap : celles déjà utilisées + quelques classiques
+  Future<void> _chargerSuggestions() async {
+    final tous = await _db.listerProverbes();
+    final noms = <String>{
+      ...tous.map((p) => p.langue),
+      'Dioula',
+      'Sénoufo',
+    }.toList()
+      ..sort();
+    if (!mounted) return;
+    setState(() => _suggestions = noms);
+  }
 
-  // ---------- UML : valider() et enregistrer() ----------
+  // ---------- UML : valider() puis enregistrer() ----------
 
   bool valider() => _cle.currentState?.validate() ?? false;
 
-  void enregistrer() {
+  Future<void> enregistrer() async {
+    if (_enCours) return;
     if (!valider()) {
       HapticFeedback.mediumImpact();
       return;
     }
-    HapticFeedback.lightImpact();
-    Navigator.of(context).pop(Proverbe(
+    setState(() => _enCours = true);
+
+    final texte = _texte.text.trim();
+    final doublon = await _db.existeTexte(
+      texte,
+      idAExclure: widget.proverbe?.idProverbe,
+    );
+    if (!mounted) return;
+    if (doublon) {
+      setState(() {
+        _erreurDoublon = 'Ce proverbe existe déjà';
+        _enCours = false;
+      });
+      _cle.currentState?.validate(); // affiche le message sous le champ
+      HapticFeedback.mediumImpact();
+      return;
+    }
+
+    final p = Proverbe(
       idProverbe: widget.proverbe?.idProverbe,
-      texte: _texte.text.trim(),
+      texte: texte,
       langue: _langue.text.trim(),
       signification: _sens.text.trim(),
       favori: widget.proverbe?.favori ?? 0,
-    ));
+    );
+    if (_edition) {
+      await _db.modifierProverbe(p);
+    } else {
+      await _db.insererProverbe(p);
+    }
+    if (!mounted) return;
+    HapticFeedback.lightImpact();
+    Navigator.of(context).pop(true);
   }
 
   // ---------- Interface : champs à plat, simple ligne dessous ----------
@@ -157,28 +192,31 @@ class _FormulaireScreenState extends State<FormulaireScreen> {
                           style: const TextStyle(
                               fontSize: 18, height: 1.35, color: _marron),
                           decoration: _deco('Le proverbe'),
-                          validator: (v) {
-                            final t = (v ?? '').trim();
-                            if (t.isEmpty) return 'Saisissez le proverbe';
-                            if (existeTexte(t, exclure: widget.proverbe)) {
-                              return 'Ce proverbe existe déjà';
+                          onChanged: (_) {
+                            if (_erreurDoublon != null) {
+                              setState(() => _erreurDoublon = null);
                             }
-                            return null;
+                          },
+                          validator: (v) {
+                            if ((v ?? '').trim().isEmpty) {
+                              return 'Saisissez le proverbe';
+                            }
+                            return _erreurDoublon; // doublon trouvé dans la base
                           },
                         ),
                         const SizedBox(height: 26),
 
-                        // --- Langue ---
+                        // --- Origine (langue ou pays) ---
                         TextFormField(
                           controller: _langue,
                           textCapitalization: TextCapitalization.words,
                           textInputAction: TextInputAction.next,
                           onChanged: (_) => setState(() {}),
-                          style: const TextStyle(
-                              fontSize: 18, color: _marron),
-                          decoration: _deco('Langue d\'origine'),
+                          style:
+                              const TextStyle(fontSize: 18, color: _marron),
+                          decoration: _deco('Origine (langue ou pays)'),
                           validator: (v) => (v ?? '').trim().isEmpty
-                              ? 'Indiquez la langue'
+                              ? 'Indiquez l\u2019origine'
                               : null,
                         ),
                         const SizedBox(height: 12),
@@ -236,11 +274,22 @@ class _FormulaireScreenState extends State<FormulaireScreen> {
 
                         // --- Enregistrer ---
                         FilledButton.icon(
-                          onPressed: enregistrer,
-                          icon: Icon(
-                            _edition ? Icons.check_rounded : Icons.add_rounded,
-                            size: 22,
-                          ),
+                          onPressed: _enCours ? null : enregistrer,
+                          icon: _enCours
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Icon(
+                                  _edition
+                                      ? Icons.check_rounded
+                                      : Icons.add_rounded,
+                                  size: 22,
+                                ),
                           label: Text(_edition
                               ? 'Enregistrer'
                               : 'Ajouter le proverbe'),

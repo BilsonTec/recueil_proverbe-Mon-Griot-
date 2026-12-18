@@ -2,7 +2,7 @@ import 'dart:math' show pi;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../data/proverbes_temp.dart';
+import '../database/database_helper.dart';
 import '../models/proverbe.dart';
 import '../widgets/motifs_africains.dart';
 
@@ -21,20 +21,40 @@ class _FavorisScreenState extends State<FavorisScreen> {
   static const _creme = Palette.creme;
   static const _gris = Palette.gris;
 
-  /// Proverbes dont la signification est dépliée
-  final Set<Proverbe> _ouverts = {};
+  final _db = DatabaseHelper.instance;
+  List<Proverbe> _favoris = [];
+  bool _charge = false;
 
-  List<Proverbe> get _favoris =>
-      proverbesTemp.where((p) => p.favori == 1).toList();
+  /// Proverbes dont la signification est dépliée
+  final Set<int> _ouverts = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _charger();
+  }
+
+  Future<void> _charger() async {
+    final l = await _db.listerFavoris();
+    if (!mounted) return;
+    setState(() {
+      _favoris = l;
+      _charge = true;
+    });
+  }
 
   // ---------- Actions ----------
 
-  void _retirer(Proverbe p) {
+  Future<void> _retirer(Proverbe p) async {
     HapticFeedback.lightImpact();
+    final id = p.idProverbe!;
+    // On retire la ligne tout de suite (obligatoire pour le glissement)
     setState(() {
-      p.favori = 0;
-      _ouverts.remove(p);
+      _favoris.remove(p);
+      _ouverts.remove(id);
     });
+    await _db.basculerFavori(id);
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
@@ -47,8 +67,9 @@ class _FavorisScreenState extends State<FavorisScreen> {
         action: SnackBarAction(
           label: 'Annuler',
           textColor: Palette.soleil,
-          onPressed: () {
-            if (mounted) setState(() => p.favori = 1);
+          onPressed: () async {
+            await _db.basculerFavori(id); // remet en favori
+            await _charger();
           },
         ),
       ));
@@ -56,8 +77,9 @@ class _FavorisScreenState extends State<FavorisScreen> {
 
   void _basculerOuvert(Proverbe p) {
     HapticFeedback.selectionClick();
+    final id = p.idProverbe!;
     setState(() {
-      if (!_ouverts.remove(p)) _ouverts.add(p);
+      if (!_ouverts.remove(id)) _ouverts.add(id);
     });
   }
 
@@ -71,8 +93,6 @@ class _FavorisScreenState extends State<FavorisScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final favoris = _favoris;
-
     return Scaffold(
       backgroundColor: _creme,
       body: Stack(
@@ -87,9 +107,16 @@ class _FavorisScreenState extends State<FavorisScreen> {
             bottom: false,
             child: Column(
               children: [
-                _header(favoris.length),
+                _header(_favoris.length),
                 Expanded(
-                  child: favoris.isEmpty ? _vide() : _liste(favoris),
+                  child: !_charge
+                      ? const Center(
+                          child: CircularProgressIndicator(
+                              color: Palette.terre, strokeWidth: 3),
+                        )
+                      : _favoris.isEmpty
+                          ? _vide()
+                          : _liste(_favoris),
                 ),
               ],
             ),
@@ -212,10 +239,10 @@ class _FavorisScreenState extends State<FavorisScreen> {
       );
 
   Widget _ligne(Proverbe p) {
-    final ouvert = _ouverts.contains(p);
+    final ouvert = _ouverts.contains(p.idProverbe);
 
     return Dismissible(
-      key: ObjectKey(p),
+      key: ValueKey(p.idProverbe),
       direction: DismissDirection.endToStart, // glisser vers la gauche
       onDismissed: (_) => _retirer(p),
       background: Container(

@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../data/proverbes_temp.dart';
+import '../database/database_helper.dart';
 import '../models/proverbe.dart';
 import '../widgets/motifs_africains.dart';
 
 class StoriesScreen extends StatefulWidget {
-  final int debut;
-  const StoriesScreen({super.key, this.debut = 0});
+  /// Identifiant du proverbe par lequel commencer (null = le premier)
+  final int? debutId;
+  const StoriesScreen({super.key, this.debutId});
 
   @override
   State<StoriesScreen> createState() => _StoriesScreenState();
@@ -23,20 +24,40 @@ class _StoriesScreenState extends State<StoriesScreen>
     [Palette.indigo, Color(0xFF3D5A8C)],
   ];
 
+  final _db = DatabaseHelper.instance;
   late final AnimationController _prog;
-  late int _i;
+  List<Proverbe> _proverbes = [];
+  bool _charge = false;
+  int _i = 0;
 
   @override
   void initState() {
     super.initState();
-    _i = widget.debut;
     _prog = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 7),
     )..addStatusListener((s) {
         if (s == AnimationStatus.completed) _suivant();
       });
-    _prog.forward();
+    _charger();
+  }
+
+  Future<void> _charger() async {
+    final l = await _db.listerProverbes();
+    if (!mounted) return;
+    if (l.isEmpty) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final debut = widget.debutId == null
+        ? 0
+        : l.indexWhere((p) => p.idProverbe == widget.debutId);
+    setState(() {
+      _proverbes = l;
+      _i = debut < 0 ? 0 : debut;
+      _charge = true;
+    });
+    _prog.forward(from: 0);
   }
 
   @override
@@ -47,7 +68,7 @@ class _StoriesScreenState extends State<StoriesScreen>
 
   void _suivant() {
     if (!mounted) return;
-    if (_i < proverbesTemp.length - 1) {
+    if (_i < _proverbes.length - 1) {
       setState(() => _i++);
       _prog.forward(from: 0);
     } else {
@@ -60,9 +81,25 @@ class _StoriesScreenState extends State<StoriesScreen>
     _prog.forward(from: 0);
   }
 
+  Future<void> _basculerFavori(Proverbe p) async {
+    HapticFeedback.lightImpact();
+    await _db.basculerFavori(p.idProverbe!);
+    if (!mounted) return;
+    setState(() => p.favori = p.favori == 1 ? 0 : 1);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final p = proverbesTemp[_i];
+    if (!_charge) {
+      return const Scaffold(
+        backgroundColor: Palette.marron,
+        body: Center(
+          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 3),
+        ),
+      );
+    }
+
+    final p = _proverbes[_i];
     final fond = _fonds[_i % _fonds.length];
     final largeur = MediaQuery.sizeOf(context).width;
 
@@ -138,16 +175,18 @@ class _StoriesScreenState extends State<StoriesScreen>
   }
 
   Widget _barres() {
+    // Avec beaucoup de proverbes, les barres sont plus serrées
+    final marge = _proverbes.length > 15 ? 1.0 : 2.0;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
       child: AnimatedBuilder(
         animation: _prog,
         builder: (context, _) => Row(
-          children: List.generate(proverbesTemp.length, (i) {
+          children: List.generate(_proverbes.length, (i) {
             final valeur = i < _i ? 1.0 : (i == _i ? _prog.value : 0.0);
             return Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: marge),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(3),
                   child: LinearProgressIndicator(
@@ -284,10 +323,7 @@ class _StoriesScreenState extends State<StoriesScreen>
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           IconButton(
-            onPressed: () {
-              HapticFeedback.lightImpact();
-              setState(() => p.favori = p.favori == 1 ? 0 : 1);
-            },
+            onPressed: () => _basculerFavori(p),
             icon: Icon(
               p.favori == 1
                   ? Icons.favorite_rounded

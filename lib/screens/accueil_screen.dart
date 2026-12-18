@@ -2,7 +2,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../data/proverbes_temp.dart';
+import '../database/database_helper.dart';
 import '../models/proverbe.dart';
 import '../widgets/motifs_africains.dart';
 import 'stories_screen.dart';
@@ -23,9 +23,10 @@ class _AccueilScreenState extends State<AccueilScreen>
   static const _creme = Palette.creme;
   static const _gris = Palette.gris;
 
-  final _hasard = Random();
+  final _db = DatabaseHelper.instance;
   late final AnimationController _flip;
-  late Proverbe _courant;
+  Proverbe? _courant; // null = aucun proverbe dans la base
+  bool _charge = false;
   bool _modeJour = true;
   bool _occupe = false;
 
@@ -36,7 +37,7 @@ class _AccueilScreenState extends State<AccueilScreen>
       vsync: this,
       duration: const Duration(milliseconds: 550),
     );
-    _courant = _proverbeDuJour();
+    _chargerDuJour();
   }
 
   @override
@@ -45,9 +46,16 @@ class _AccueilScreenState extends State<AccueilScreen>
     super.dispose();
   }
 
-  Proverbe _proverbeDuJour() {
-    final jours = DateTime.now().difference(DateTime(2026, 1, 1)).inDays;
-    return proverbesTemp[jours % proverbesTemp.length];
+  // ---------- Données ----------
+
+  Future<void> _chargerDuJour() async {
+    final p = await _db.proverbeDuJour();
+    if (!mounted) return;
+    setState(() {
+      _courant = p;
+      _modeJour = true;
+      _charge = true;
+    });
   }
 
   String _dateCourte() {
@@ -60,11 +68,14 @@ class _AccueilScreenState extends State<AccueilScreen>
     return '${jours[n.weekday - 1]} ${n.day} ${mois[n.month - 1]}';
   }
 
+  // ---------- Actions ----------
+
   void _retourner() {
     if (_flip.isAnimating) return;
     _flip.value > 0.5 ? _flip.reverse() : _flip.forward();
   }
 
+  /// Remet la carte à l'endroit puis change de proverbe
   Future<void> _changer(Proverbe nouveau, bool modeJour) async {
     if (_occupe) return;
     _occupe = true;
@@ -77,140 +88,217 @@ class _AccueilScreenState extends State<AccueilScreen>
     _occupe = false;
   }
 
-  void _autreProverbe() {
+  Future<void> _autreProverbe() async {
     HapticFeedback.selectionClick();
-    Proverbe p;
-    do {
-      p = proverbesTemp[_hasard.nextInt(proverbesTemp.length)];
-    } while (p == _courant && proverbesTemp.length > 1);
+    Proverbe? p;
+    // On réessaie quelques fois pour ne pas retomber sur le même
+    for (int essai = 0; essai < 6; essai++) {
+      p = await _db.proverbeAleatoire();
+      if (p == null ||
+          _courant == null ||
+          p.idProverbe != _courant!.idProverbe) {
+        break;
+      }
+    }
+    if (p == null || !mounted) return;
     _changer(p, false);
   }
 
-  void _basculerFavori() {
+  Future<void> _revenirAuJour() async {
+    final p = await _db.proverbeDuJour();
+    if (p == null || !mounted) return;
+    _changer(p, true);
+  }
+
+  Future<void> _basculerFavori() async {
+    final p = _courant;
+    if (p == null) return;
     HapticFeedback.lightImpact();
-    setState(() => _courant.favori = _courant.favori == 1 ? 0 : 1);
+    await _db.basculerFavori(p.idProverbe!);
+    if (!mounted) return;
+    setState(() => p.favori = p.favori == 1 ? 0 : 1);
   }
 
   void _partager() {
+    final p = _courant;
+    if (p == null) return;
     SharePlus.instance.share(ShareParams(
-      text:
-          '« ${_courant.texte} »\n\nSens : ${_courant.signification}\n\n— Mon Griot',
+      text: '« ${p.texte} »\n\nSens : ${p.signification}\n\n— Mon Griot',
     ));
   }
 
   void _ouvrirStories() {
     HapticFeedback.selectionClick();
-    final debut = proverbesTemp.indexOf(_courant);
     Navigator.of(context)
         .push(PageRouteBuilder(
           transitionDuration: const Duration(milliseconds: 350),
           pageBuilder: (_, __, ___) =>
-              StoriesScreen(debut: debut < 0 ? 0 : debut),
+              StoriesScreen(debutId: _courant?.idProverbe),
           transitionsBuilder: (_, anim, __, child) =>
               FadeTransition(opacity: anim, child: child),
         ))
-        .then((_) {
-      if (mounted) setState(() {}); // favoris modifiés dans les stories
-    });
+        .then((_) => _rafraichirCourant());
+  }
+
+  /// Au retour des stories, le favori a peut-être changé
+  Future<void> _rafraichirCourant() async {
+    final id = _courant?.idProverbe;
+    if (id == null) return;
+    final p = await _db.trouverParId(id);
+    if (p == null || !mounted) return;
+    setState(() => _courant = p);
   }
 
   // ====================== BUILD ======================
 
   @override
   Widget build(BuildContext context) {
+    final p = _courant;
+
     return Scaffold(
       backgroundColor: _creme, // fond uni
       body: Column(
         children: [
           _header(),
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, c) {
-                final hCarte = (c.maxHeight * 0.40).clamp(250.0, 340.0);
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _entete(),
-                          const SizedBox(height: 14),
-                          SizedBox(
-                            height: hCarte,
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 380),
-                              transitionBuilder: (child, anim) =>
-                                  FadeTransition(
-                                opacity: anim,
-                                child: ScaleTransition(
-                                  scale: Tween(begin: 0.96, end: 1.0)
-                                      .animate(anim),
-                                  child: child,
-                                ),
-                              ),
-                              child: KeyedSubtree(
-                                key: ValueKey(_courant.texte),
-                                child: _carte(),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          _actions(),
-                          const SizedBox(height: 26),
-                          const Text(
-                            'Découvrir',
-                            style: TextStyle(
-                              fontFamily: 'ArchivoBlack',
-                              fontSize: 18,
-                              color: _marron,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            height: 116,
-                            child: Row(
+            child: !_charge
+                ? const Center(
+                    child: CircularProgressIndicator(
+                        color: Palette.terre, strokeWidth: 3),
+                  )
+                : LayoutBuilder(
+                    builder: (context, c) {
+                      final hCarte = (c.maxHeight * 0.40).clamp(250.0, 340.0);
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 560),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Expanded(
-                                  child: _tuile(
-                                    titre: 'Quiz',
-                                    sousTitre: 'Testez-vous',
-                                    icone: Icons.lightbulb_rounded,
-                                    degrade: const [
-                                      Palette.vert,
-                                      Color(0xFF47886B)
-                                    ],
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      widget.onAllerVers?.call(3);
-                                    },
+                                if (p == null)
+                                  _aucunProverbe()
+                                else ...[
+                                  _entete(),
+                                  const SizedBox(height: 14),
+                                  SizedBox(
+                                    height: hCarte,
+                                    child: AnimatedSwitcher(
+                                      duration:
+                                          const Duration(milliseconds: 380),
+                                      transitionBuilder: (child, anim) =>
+                                          FadeTransition(
+                                        opacity: anim,
+                                        child: ScaleTransition(
+                                          scale: Tween(begin: 0.96, end: 1.0)
+                                              .animate(anim),
+                                          child: child,
+                                        ),
+                                      ),
+                                      child: KeyedSubtree(
+                                        key: ValueKey(p.idProverbe),
+                                        child: _carte(p),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                  _actions(p),
+                                ],
+                                const SizedBox(height: 26),
+                                const Text(
+                                  'Découvrir',
+                                  style: TextStyle(
+                                    fontFamily: 'ArchivoBlack',
+                                    fontSize: 18,
+                                    color: _marron,
                                   ),
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: _tuile(
-                                    titre: 'Stories',
-                                    sousTitre: 'Faites défiler',
-                                    icone: Icons.auto_stories_rounded,
-                                    degrade: const [
-                                      Palette.terre,
-                                      Palette.ocre
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  height: 116,
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: _tuile(
+                                          titre: 'Quiz',
+                                          sousTitre: 'Testez-vous',
+                                          icone: Icons.lightbulb_rounded,
+                                          degrade: const [
+                                            Palette.vert,
+                                            Color(0xFF47886B)
+                                          ],
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            widget.onAllerVers?.call(3);
+                                          },
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: _tuile(
+                                          titre: 'Stories',
+                                          sousTitre: 'Faites défiler',
+                                          icone: Icons.auto_stories_rounded,
+                                          degrade: const [
+                                            Palette.terre,
+                                            Palette.ocre
+                                          ],
+                                          onTap: p == null
+                                              ? () {}
+                                              : _ouvrirStories,
+                                        ),
+                                      ),
                                     ],
-                                    onTap: _ouvrirStories,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Quand la base est vide (tous les proverbes supprimés)
+  Widget _aucunProverbe() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 36),
+      child: Column(
+        children: [
+          Icon(Icons.menu_book_outlined,
+              size: 60, color: _ocre.withValues(alpha: 0.85)),
+          const SizedBox(height: 14),
+          const Text(
+            'Aucun proverbe',
+            style: TextStyle(
+              fontFamily: 'ArchivoBlack',
+              fontSize: 20,
+              color: _marron,
             ),
           ),
+          const SizedBox(height: 6),
+          const Text(
+            'Ajoutez votre premier proverbe\npour le voir ici.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14.5, height: 1.4, color: _gris),
+          ),
+          if (widget.onAllerVers != null)
+            TextButton.icon(
+              onPressed: () => widget.onAllerVers!.call(1),
+              icon: const Icon(Icons.arrow_forward_rounded, size: 19),
+              label: const Text('Aller aux proverbes'),
+              style: TextButton.styleFrom(
+                foregroundColor: Palette.terre,
+                textStyle:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
+            ),
         ],
       ),
     );
@@ -321,7 +409,7 @@ class _AccueilScreenState extends State<AccueilScreen>
         ),
         if (!_modeJour)
           TextButton.icon(
-            onPressed: () => _changer(_proverbeDuJour(), true),
+            onPressed: _revenirAuJour,
             icon: const Icon(Icons.today_outlined, size: 18),
             label: const Text('Du jour'),
             style: TextButton.styleFrom(foregroundColor: Palette.terre),
@@ -332,14 +420,14 @@ class _AccueilScreenState extends State<AccueilScreen>
 
   // ====================== ACTIONS ======================
 
-  Widget _actions() {
+  Widget _actions(Proverbe p) {
     return Row(
       children: [
         _boutonRond(
-          _courant.favori == 1
+          p.favori == 1
               ? Icons.favorite_rounded
               : Icons.favorite_border_rounded,
-          _courant.favori == 1 ? Palette.terre : _marron,
+          p.favori == 1 ? Palette.terre : _marron,
           _basculerFavori,
         ),
         const SizedBox(width: 10),
@@ -496,7 +584,7 @@ class _AccueilScreenState extends State<AccueilScreen>
 
   // ====================== CARTE RETOURNABLE ======================
 
-  Widget _carte() {
+  Widget _carte(Proverbe p) {
     return GestureDetector(
       onTap: _retourner,
       onHorizontalDragEnd: (d) {
@@ -516,16 +604,16 @@ class _AccueilScreenState extends State<AccueilScreen>
                 ? Transform(
                     alignment: Alignment.center,
                     transform: Matrix4.identity()..rotateY(pi),
-                    child: _faceVerso(),
+                    child: _faceVerso(p),
                   )
-                : _faceRecto(),
+                : _faceRecto(p),
           );
         },
       ),
     );
   }
 
-  Widget _faceRecto() {
+  Widget _faceRecto(Proverbe p) {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(28),
@@ -563,7 +651,7 @@ class _AccueilScreenState extends State<AccueilScreen>
                         child: Center(
                           child: SingleChildScrollView(
                             child: Text(
-                              _courant.texte,
+                              p.texte,
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 fontSize: 22,
@@ -586,7 +674,7 @@ class _AccueilScreenState extends State<AccueilScreen>
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text(
-                              _courant.langue,
+                              p.langue,
                               style: const TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w700,
@@ -611,7 +699,7 @@ class _AccueilScreenState extends State<AccueilScreen>
     );
   }
 
-  Widget _faceVerso() {
+  Widget _faceVerso(Proverbe p) {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(28),
@@ -666,7 +754,7 @@ class _AccueilScreenState extends State<AccueilScreen>
                           child: Center(
                             child: SingleChildScrollView(
                               child: Text(
-                                _courant.signification,
+                                p.signification,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   fontSize: 20,

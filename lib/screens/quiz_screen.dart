@@ -3,16 +3,14 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:confetti/confetti.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../data/proverbes_temp.dart';
+import '../database/database_helper.dart';
 import '../models/proverbe.dart';
 import '../models/question_quiz.dart';
 import '../services/quiz_service.dart';
+import '../services/score_service.dart';
 import '../widgets/motifs_africains.dart';
 
 enum _Phase { intro, question, resultat }
-
-/// Meilleur score de la session (sera sauvegardé durablement plus tard)
-int _meilleurScore = 0;
 
 class QuizScreen extends StatefulWidget {
   /// Optionnel : permet le bouton « Voir les proverbes » (0 accueil,
@@ -30,7 +28,11 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
   static const _gris = Palette.gris;
   static const _dureeQuestion = 20; // secondes par question
 
+  final _db = DatabaseHelper.instance;
   _Phase _phase = _Phase.intro;
+  int _meilleurScore = 0; // sauvegardé durablement (ScoreService)
+  int _nbProverbes = 0;
+  bool _charge = false;
   List<QuestionQuiz> _questions = [];
   final List<bool?> _resultats = [];
   final List<Proverbe> _ratees = [];
@@ -72,6 +74,8 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
     )..repeat(reverse: true);
     _confettis = ConfettiController(duration: const Duration(seconds: 3));
 
+    _chargerInfos();
+
     _sonJuste.setPlayerMode(PlayerMode.lowLatency);
     _sonFaux.setPlayerMode(PlayerMode.lowLatency);
     _sonClic.setPlayerMode(PlayerMode.lowLatency);
@@ -92,6 +96,18 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
 
   // ====================== LOGIQUE ======================
 
+  /// Nombre de proverbes (pour savoir si on peut jouer) et meilleur score
+  Future<void> _chargerInfos() async {
+    final nb = await _db.compter();
+    final meilleur = await ScoreService.meilleurScore();
+    if (!mounted) return;
+    setState(() {
+      _nbProverbes = nb;
+      _meilleurScore = meilleur;
+      _charge = true;
+    });
+  }
+
   Future<void> _jouer(AudioPlayer lecteur, String fichier) async {
     if (!_sonActif) return;
     try {
@@ -102,9 +118,10 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
     }
   }
 
-  void _demarrer() {
-    final questions = QuizService.genererQuestions(proverbesTemp);
-    if (questions.isEmpty) return;
+  Future<void> _demarrer() async {
+    final proverbes = await _db.listerProverbes();
+    final questions = QuizService.genererQuestions(proverbes);
+    if (questions.isEmpty || !mounted) return;
     HapticFeedback.mediumImpact();
     _jouer(_sonClic, 'son_clic.wav');
     _pulse.stop();
@@ -187,7 +204,10 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
     _chrono.stop();
     final gagne = _score / _questions.length >= 0.6;
     final record = _score > _meilleurScore;
-    if (record) _meilleurScore = _score;
+    if (record) {
+      _meilleurScore = _score;
+      ScoreService.enregistrerMeilleurScore(_score);
+    }
     setState(() {
       _nouveauRecord = record;
       _phase = _Phase.resultat;
@@ -212,6 +232,7 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
     _confettis.stop();
     setState(() => _phase = _Phase.intro);
     _pulse.repeat(reverse: true);
+    _chargerInfos();
   }
 
   // ====================== BUILD ======================
@@ -248,6 +269,7 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
               child: ConfettiWidget(
                 confettiController: _confettis,
                 blastDirectionality: BlastDirectionality.explosive,
+                shouldLoop: false,
                 emissionFrequency: 0.05,
                 numberOfParticles: 26,
                 maxBlastForce: 24,
@@ -277,7 +299,12 @@ class _QuizScreenState extends State<QuizScreen> with TickerProviderStateMixin {
   // ====================== ÉCRAN D'ACCUEIL DU QUIZ ======================
 
   Widget _intro() {
-    final nb = proverbesTemp.length;
+    if (!_charge) {
+      return const Center(
+        child: CircularProgressIndicator(color: Palette.terre, strokeWidth: 3),
+      );
+    }
+    final nb = _nbProverbes;
     final assez = nb >= QuizService.minProverbes;
     final nbQuestions = min(QuizService.maxQuestions, nb);
 
